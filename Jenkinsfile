@@ -1,3 +1,160 @@
+properties([
+    parameters([
+        string(name: 'REPO_NAME', defaultValue: '', description: 'Repository name (e.g. thirdparty)'),
+        [
+            $class: 'ChoiceParameter',
+            name: 'REPO_FORMAT',
+            choiceType: 'PT_SINGLE_SELECT',
+            filterable: false,
+            description: 'Repository format',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['maven2', 'docker', 'raw', 'npm', 'pypi', 'helm', 'nuget']"],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['maven2']"]
+            ]
+        ],
+        [
+            $class: 'ChoiceParameter',
+            name: 'REPO_TYPE',
+            choiceType: 'PT_SINGLE_SELECT',
+            filterable: false,
+            description: 'Repository type',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['hosted', 'proxy', 'group']"],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['hosted']"]
+            ]
+        ],
+        string(name: 'BLOB_STORE', defaultValue: 'default', description: 'Nexus blob store name'),
+        [
+            $class: 'DynamicReferenceParameter',
+            name: 'CLEANUP_POLICY',
+            choiceType: 'ET_FORMATTED_HTML',
+            omitValueField: false,
+            referencedParameters: 'REPO_TYPE',
+            description: '[hosted/proxy] Existing Nexus cleanup policy name (optional)',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_TYPE != 'group') {
+    return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. cleanup-90d">'
+}
+return ''
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+            ]
+        ],
+        [
+            $class: 'DynamicReferenceParameter',
+            name: 'ADD_TO_GROUP',
+            choiceType: 'ET_FORMATTED_HTML',
+            omitValueField: false,
+            referencedParameters: 'REPO_TYPE',
+            description: '[hosted/proxy] Optional group repo to append this repo to (e.g. maven-public)',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_TYPE != 'group') {
+    return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. maven-public">'
+}
+return ''
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+            ]
+        ],
+        [
+            $class: 'CascadeChoiceParameter',
+            name: 'WRITE_POLICY',
+            choiceType: 'PT_SINGLE_SELECT',
+            filterable: false,
+            referencedParameters: 'REPO_TYPE',
+            description: '[hosted] Deployment write policy',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_TYPE == 'hosted') {
+    return ['ALLOW_ONCE', 'ALLOW', 'DENY']
+}
+return ['N/A']
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['N/A']"]
+            ]
+        ],
+        [
+            $class: 'DynamicReferenceParameter',
+            name: 'REMOTE_URL',
+            choiceType: 'ET_FORMATTED_HTML',
+            omitValueField: false,
+            referencedParameters: 'REPO_TYPE',
+            description: '[proxy] Upstream URL (e.g. https://repo1.maven.org/maven2/)',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_TYPE == 'proxy') {
+    return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. https://repo1.maven.org/maven2/">'
+}
+return ''
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+            ]
+        ],
+        [
+            $class: 'DynamicReferenceParameter',
+            name: 'GROUP_MEMBERS',
+            choiceType: 'ET_FORMATTED_HTML',
+            omitValueField: false,
+            referencedParameters: 'REPO_TYPE',
+            description: '[group] Comma-separated member repo names (e.g. repo-a,repo-b)',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_TYPE == 'group') {
+    return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. maven-releases,java-maven-proxy">'
+}
+return ''
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+            ]
+        ],
+        [
+            $class: 'CascadeChoiceParameter',
+            name: 'MAVEN_VERSION_POLICY',
+            choiceType: 'PT_SINGLE_SELECT',
+            filterable: false,
+            referencedParameters: 'REPO_FORMAT,REPO_TYPE',
+            description: '[maven2 hosted/proxy] Version policy',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_FORMAT == 'maven2' && REPO_TYPE != 'group') {
+    return ['RELEASE', 'SNAPSHOT', 'MIXED']
+}
+return ['N/A']
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['N/A']"]
+            ]
+        ],
+        [
+            $class: 'CascadeChoiceParameter',
+            name: 'DOCKER_INDEX_TYPE',
+            choiceType: 'PT_SINGLE_SELECT',
+            filterable: false,
+            referencedParameters: 'REPO_FORMAT,REPO_TYPE',
+            description: '[docker proxy] Index type',
+            script: [
+                $class: 'GroovyScript',
+                script: [$class: 'SecureGroovyScript', sandbox: true, script: '''
+if (REPO_FORMAT == 'docker' && REPO_TYPE == 'proxy') {
+    return ['HUB', 'REGISTRY', 'CUSTOM']
+}
+return ['N/A']
+'''],
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ['N/A']"]
+            ]
+        ]
+    ])
+])
+
 pipeline {
     agent any
 
