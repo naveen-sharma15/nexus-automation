@@ -30,7 +30,7 @@ properties([
             $class: 'DynamicReferenceParameter',
             name: 'CLEANUP_POLICY',
             choiceType: 'ET_FORMATTED_HTML',
-            omitValueField: false,
+            omitValueField: true,
             referencedParameters: 'REPO_TYPE',
             description: '[hosted/proxy] Existing Nexus cleanup policy name (optional)',
             script: [
@@ -39,16 +39,16 @@ properties([
 if (REPO_TYPE != 'group') {
     return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. cleanup-90d">'
 }
-return ''
+return '<input name="value" value="" type="hidden">'
 '''],
-                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: '''return '<input name="value" value="" type="hidden">' ''']
             ]
         ],
         [
             $class: 'DynamicReferenceParameter',
             name: 'ADD_TO_GROUP',
             choiceType: 'ET_FORMATTED_HTML',
-            omitValueField: false,
+            omitValueField: true,
             referencedParameters: 'REPO_TYPE',
             description: '[hosted/proxy] Optional group repo to append this repo to (e.g. maven-public)',
             script: [
@@ -57,9 +57,9 @@ return ''
 if (REPO_TYPE != 'group') {
     return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. maven-public">'
 }
-return ''
+return '<input name="value" value="" type="hidden">'
 '''],
-                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: '''return '<input name="value" value="" type="hidden">' ''']
             ]
         ],
         [
@@ -84,7 +84,7 @@ return ['N/A']
             $class: 'DynamicReferenceParameter',
             name: 'REMOTE_URL',
             choiceType: 'ET_FORMATTED_HTML',
-            omitValueField: false,
+            omitValueField: true,
             referencedParameters: 'REPO_TYPE',
             description: '[proxy] Upstream URL (e.g. https://repo1.maven.org/maven2/)',
             script: [
@@ -93,16 +93,16 @@ return ['N/A']
 if (REPO_TYPE == 'proxy') {
     return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. https://repo1.maven.org/maven2/">'
 }
-return ''
+return '<input name="value" value="" type="hidden">'
 '''],
-                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: '''return '<input name="value" value="" type="hidden">' ''']
             ]
         ],
         [
             $class: 'DynamicReferenceParameter',
             name: 'GROUP_MEMBERS',
             choiceType: 'ET_FORMATTED_HTML',
-            omitValueField: false,
+            omitValueField: true,
             referencedParameters: 'REPO_TYPE',
             description: '[group] Comma-separated member repo names (e.g. repo-a,repo-b)',
             script: [
@@ -111,9 +111,9 @@ return ''
 if (REPO_TYPE == 'group') {
     return '<input name="value" value="" class="setting-input" type="text" placeholder="e.g. maven-releases,java-maven-proxy">'
 }
-return ''
+return '<input name="value" value="" type="hidden">'
 '''],
-                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: "return ''"]
+                fallbackScript: [$class: 'SecureGroovyScript', sandbox: true, script: '''return '<input name="value" value="" type="hidden">' ''']
             ]
         ],
         [
@@ -175,6 +175,8 @@ pipeline {
                         NAME="${REPO_NAME:-}"
                         TYPE="${REPO_TYPE:-hosted}"
                         URL="${REMOTE_URL:-}"
+                        URL="${URL#,}"
+                        URL="${URL%,}"
                         MEMBERS="${GROUP_MEMBERS:-}"
 
                         if [ -z "$NAME" ]; then
@@ -214,8 +216,12 @@ pipeline {
                         TYPE="${REPO_TYPE:-hosted}"
                         BLOB="${BLOB_STORE:-default}"
                         CLEANUP="${CLEANUP_POLICY:-}"
+                        CLEANUP="${CLEANUP#,}"
+                        CLEANUP="${CLEANUP%,}"
                         WP="${WRITE_POLICY:-ALLOW_ONCE}"
                         URL="${REMOTE_URL:-}"
+                        URL="${URL#,}"
+                        URL="${URL%,}"
                         MEMBERS="${GROUP_MEMBERS:-}"
                         MVP="${MAVEN_VERSION_POLICY:-RELEASE}"
                         DIDX="${DOCKER_INDEX_TYPE:-HUB}"
@@ -244,7 +250,7 @@ pipeline {
                             ')
                         elif [ "$TYPE" = "group" ]; then
                             PAYLOAD=$(echo "$PAYLOAD" | jq --arg members "$MEMBERS" '
-                                .group = { memberNames: ($members | split(",") | map(sub("^ +"; "") | sub(" +$"; ""))) }
+                                .group = { memberNames: ($members | split(",") | map(sub("^ +"; "") | sub(" +$"; "")) | map(select(length > 0))) }
                             ')
                         fi
 
@@ -285,7 +291,7 @@ pipeline {
         stage('Attach Repo to Group') {
             when {
                 expression {
-                    return params.REPO_TYPE != 'group' && params.ADD_TO_GROUP?.trim()
+                    return params.REPO_TYPE != 'group' && params.ADD_TO_GROUP?.replaceAll('^,+|,+$', '')?.trim()
                 }
             }
             steps {
@@ -299,6 +305,12 @@ pipeline {
                         NAME="${REPO_NAME:-}"
                         FMT="${REPO_FORMAT:-maven2}"
                         GRP_TARGET="${ADD_TO_GROUP:-}"
+                        GRP_TARGET="${GRP_TARGET#,}"
+                        GRP_TARGET="${GRP_TARGET%,}"
+
+                        if [ -z "$GRP_TARGET" ]; then
+                            exit 0
+                        fi
 
                         API_FORMAT="$FMT"
                         if [ "$FMT" = "maven2" ]; then
