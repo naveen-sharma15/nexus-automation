@@ -1,22 +1,6 @@
 pipeline {
     agent any
 
-    parameters {
-        string(name: 'REPO_NAME', defaultValue: '', description: 'Repository name (e.g. thirdparty)')
-        choice(name: 'REPO_FORMAT', choices: ['maven2', 'docker', 'raw', 'npm', 'pypi', 'helm', 'nuget'], description: 'Repository format')
-        choice(name: 'REPO_TYPE', choices: ['hosted', 'proxy', 'group'], description: 'Repository type')
-        string(name: 'BLOB_STORE', defaultValue: 'default', description: 'Nexus blob store name')
-        string(name: 'CLEANUP_POLICY', defaultValue: '', description: '[hosted/proxy] Existing Nexus cleanup policy name (optional)')
-        string(name: 'ADD_TO_GROUP', defaultValue: '', description: '[hosted/proxy] Optional existing group repo to append this repo to (e.g. maven-public)')
-
-        choice(name: 'WRITE_POLICY', choices: ['ALLOW_ONCE', 'ALLOW', 'DENY'], description: '[hosted] Deployment write policy')
-        string(name: 'REMOTE_URL', defaultValue: '', description: '[proxy] Upstream URL (e.g. https://repo1.maven.org/maven2/)')
-        string(name: 'GROUP_MEMBERS', defaultValue: '', description: '[group] Comma-separated member repo names (e.g. repo-a,repo-b)')
-
-        choice(name: 'MAVEN_VERSION_POLICY', choices: ['RELEASE', 'SNAPSHOT', 'MIXED'], description: '[maven2 hosted/proxy] Version policy')
-        choice(name: 'DOCKER_INDEX_TYPE', choices: ['HUB', 'REGISTRY', 'CUSTOM'], description: '[docker proxy] Index type (ignored unless docker + proxy)')
-    }
-
     environment {
         NEXUS_URL = 'http://nexus:8081'
     }
