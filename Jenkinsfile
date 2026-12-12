@@ -1,93 +1,5 @@
 import groovy.json.JsonOutput
 
-def buildDefaultPayload(String repoName, String repoFormat, String repoType, String blobStore = 'default') {
-    def payload = [
-        name   : repoName,
-        online : true,
-        storage: [
-            blobStoreName               : blobStore,
-            strictContentTypeValidation : true
-        ]
-    ]
-
-    if (repoType == 'proxy') {
-        def defaultRemoteUrls = [
-            maven       : 'https://repo1.maven.org/maven2/',
-            npm         : 'https://registry.npmjs.org',
-            nuget       : 'https://api.nuget.org/v3/index.json',
-            docker      : 'https://registry-1.docker.io',
-            pypi        : 'https://pypi.org/',
-            helm        : 'https://charts.helm.sh/stable',
-            go          : 'https://proxy.golang.org',
-            rubygems    : 'https://rubygems.org',
-            cargo       : 'https://crates.io',
-            conan       : 'https://center.conan.io',
-            conda       : 'https://repo.anaconda.com/pkgs/main',
-            terraform   : 'https://registry.terraform.io',
-            huggingface : 'https://huggingface.co'
-        ]
-
-        payload.proxy = [
-            remoteUrl      : defaultRemoteUrls.get(repoFormat, "https://example.invalid/${repoFormat}"),
-            contentMaxAge  : 1440,
-            metadataMaxAge : 1440
-        ]
-        payload.negativeCache = [
-            enabled    : true,
-            timeToLive : 1440
-        ]
-        payload.httpClient = [
-            blocked   : false,
-            autoBlock : true
-        ]
-    } else if (repoType == 'group') {
-        payload.group = [
-            memberNames : []
-        ]
-    }
-
-    switch (repoFormat) {
-        case 'maven':
-            payload.maven = [
-                versionPolicy     : 'RELEASE',
-                layoutPolicy      : 'STRICT',
-                contentDisposition: 'INLINE'
-            ]
-            break
-        case 'docker':
-            payload.docker = [
-                v1Enabled      : false,
-                forceBasicAuth : true
-            ]
-            if (repoType == 'hosted') {
-                payload.docker.pathEnabled = false
-            }
-            break
-        case 'apt':
-            if (repoType == 'hosted') {
-                payload.apt = [distribution: 'focal']
-            } else if (repoType == 'proxy') {
-                payload.apt = [distribution: 'focal', flat: false]
-            }
-            break
-        case 'yum':
-            if (repoType == 'hosted') {
-                payload.yum = [
-                    repodataDepth : 0,
-                    deployPolicy  : 'PERMISSIVE'
-                ]
-            }
-            break
-        case 'raw':
-            if (repoType == 'hosted') {
-                payload.raw = [contentDisposition: 'ATTACHMENT']
-            }
-            break
-    }
-
-    return payload
-}
-
 pipeline {
     agent any
 
@@ -108,38 +20,19 @@ pipeline {
         string(
             name: 'REPO_NAME',
             defaultValue: '',
-            description: 'Unique repository name'
+            description: 'Unique repository name (e.g. SYF-LOCAL)'
         )
 
         choice(
             name: 'REPO_FORMAT',
             choices: [
-                'maven',
-                'npm',
-                'nuget',
-                'docker',
-                'pypi',
-                'raw',
-                'helm',
-                'apt',
-                'alpine',
-                'ansiblegalaxy',
-                'cargo',
-                'composer',
-                'conan',
-                'conda',
-                'go',
-                'oci',
-                'pub',
-                'r',
-                'rubygems',
-                'swift',
-                'terraform',
-                'yum',
-                'gitlfs',
-                'cocoapods',
-                'huggingface',
-                'p2'
+                'maven', 'npm', 'nuget', 'docker', 'pypi',
+                'raw', 'helm', 'apt', 'alpine',
+                'ansiblegalaxy', 'cargo', 'composer',
+                'conan', 'conda', 'go', 'oci', 'pub',
+                'r', 'rubygems', 'swift', 'terraform',
+                'yum', 'gitlfs', 'cocoapods',
+                'huggingface', 'p2'
             ],
             description: 'Select repository format'
         )
@@ -150,10 +43,34 @@ pipeline {
             description: 'Select repository type'
         )
 
-        text(
-            name: 'REPOSITORY_CONFIG_JSON',
+        string(
+            name: 'BLOB_STORE',
+            defaultValue: 'default',
+            description: 'Target Nexus blob store name'
+        )
+
+        string(
+            name: 'GROUP_MEMBERS',
             defaultValue: '',
-            description: 'Optional Nexus REST API JSON payload; leave blank to auto-generate a default payload'
+            description: 'Required if Type = group: comma-separated member repositories (e.g. maven-releases,maven-central)'
+        )
+
+        string(
+            name: 'REMOTE_URL',
+            defaultValue: '',
+            description: 'Required if Type = proxy: upstream remote URL (e.g. https://repo1.maven.org/maven2/)'
+        )
+
+        choice(
+            name: 'WRITE_POLICY',
+            choices: ['ALLOW_ONCE', 'ALLOW', 'DENY'],
+            description: 'Used if Type = hosted: deployment write policy'
+        )
+
+        choice(
+            name: 'MAVEN_VERSION_POLICY',
+            choices: ['RELEASE', 'SNAPSHOT', 'MIXED'],
+            description: 'Used if Format = maven: version policy'
         )
 
         booleanParam(
@@ -180,6 +97,7 @@ pipeline {
             steps {
                 script {
                     def repoName = params.REPO_NAME?.trim()
+                    def blobStore = params.BLOB_STORE?.trim() ?: 'default'
 
                     if (!repoName) {
                         error('Repository name is mandatory')
@@ -189,78 +107,94 @@ pipeline {
                         error('Invalid repository name')
                     }
 
-                    def allowedFormats = [
-                        'maven', 'npm', 'nuget', 'docker', 'pypi',
-                        'raw', 'helm', 'apt', 'alpine',
-                        'ansiblegalaxy', 'cargo', 'composer',
-                        'conan', 'conda', 'go', 'oci', 'pub',
-                        'r', 'rubygems', 'swift', 'terraform',
-                        'yum', 'gitlfs', 'cocoapods',
-                        'huggingface', 'p2'
+                    def members = params.GROUP_MEMBERS
+                        .split(',')
+                        .collect { it.trim() }
+                        .findAll { it }
+
+                    if (params.REPO_TYPE == 'group' && members.isEmpty()) {
+                        error('GROUP_MEMBERS is mandatory when REPO_TYPE is group (comma-separated list)')
+                    }
+
+                    def remoteUrl = params.REMOTE_URL?.trim()
+                    if (params.REPO_TYPE == 'proxy' && !remoteUrl) {
+                        error('REMOTE_URL is mandatory when REPO_TYPE is proxy')
+                    }
+
+                    def payload = [
+                        name   : repoName,
+                        online : true,
+                        storage: [
+                            blobStoreName              : blobStore,
+                            strictContentTypeValidation: true
+                        ]
                     ]
 
-                    if (!(params.REPO_FORMAT in allowedFormats)) {
-                        error('Unsupported repository format')
+                    if (params.REPO_TYPE == 'hosted') {
+                        payload.storage.writePolicy = params.WRITE_POLICY
+                    } else if (params.REPO_TYPE == 'proxy') {
+                        payload.proxy = [
+                            remoteUrl     : remoteUrl,
+                            contentMaxAge : 1440,
+                            metadataMaxAge: 1440
+                        ]
+                        payload.negativeCache = [
+                            enabled   : true,
+                            timeToLive: 1440
+                        ]
+                        payload.httpClient = [
+                            blocked  : false,
+                            autoBlock: true
+                        ]
+                    } else if (params.REPO_TYPE == 'group') {
+                        payload.group = [
+                            memberNames: members
+                        ]
                     }
 
-                    if (!(params.REPO_TYPE in ['hosted', 'proxy', 'group'])) {
-                        error('Invalid repository type')
+                    switch (params.REPO_FORMAT) {
+                        case 'maven':
+                            payload.maven = [
+                                versionPolicy     : params.MAVEN_VERSION_POLICY,
+                                layoutPolicy      : 'STRICT',
+                                contentDisposition: 'INLINE'
+                            ]
+                            break
+                        case 'docker':
+                            payload.docker = [
+                                v1Enabled     : false,
+                                forceBasicAuth: true
+                            ]
+                            if (params.REPO_TYPE == 'hosted') {
+                                payload.docker.pathEnabled = false
+                            }
+                            break
+                        case 'apt':
+                            payload.apt = (params.REPO_TYPE == 'proxy')
+                                ? [distribution: 'focal', flat: false]
+                                : [distribution: 'focal']
+                            break
+                        case 'yum':
+                            if (params.REPO_TYPE == 'hosted') {
+                                payload.yum = [
+                                    repodataDepth: 0,
+                                    deployPolicy : 'PERMISSIVE'
+                                ]
+                            }
+                            break
+                        case 'raw':
+                            if (params.REPO_TYPE == 'hosted') {
+                                payload.raw = [contentDisposition: 'ATTACHMENT']
+                            }
+                            break
                     }
 
-                    if (!params.REPOSITORY_CONFIG_JSON?.trim()) {
-                        echo 'REPOSITORY_CONFIG_JSON is blank; generating default payload'
-                        def defaultMap = buildDefaultPayload(
-                            repoName,
-                            params.REPO_FORMAT,
-                            params.REPO_TYPE,
-                            'default'
-                        )
-                        env.EFFECTIVE_CONFIG_JSON = JsonOutput.prettyPrint(
-                            JsonOutput.toJson(defaultMap)
-                        )
-                    } else {
-                        env.EFFECTIVE_CONFIG_JSON = params.REPOSITORY_CONFIG_JSON.trim()
-                    }
-
-                    writeFile(file: 'candidate-payload.json', text: env.EFFECTIVE_CONFIG_JSON)
-
-                    def validationExit = sh(
-                        script: '''
-                            set +x
-                            python3 -c '
-import json, sys
-
-expected_name = sys.argv[1]
-with open("candidate-payload.json", encoding="utf-8") as f:
-    data = json.load(f)
-
-if not isinstance(data, dict):
-    sys.stderr.write("Repository configuration must be a JSON object\\n")
-    sys.exit(2)
-
-if data.get("name") != expected_name:
-    sys.stderr.write("JSON payload name must match REPO_NAME\\n")
-    sys.exit(3)
-
-if "online" not in data or data.get("online") is None:
-    sys.stderr.write("JSON payload must contain online\\n")
-    sys.exit(4)
-
-storage = data.get("storage")
-if not isinstance(storage, dict) or not storage.get("blobStoreName"):
-    sys.stderr.write("JSON payload must contain storage.blobStoreName\\n")
-    sys.exit(5)
-' "''' + repoName + '''"
-                        ''',
-                        returnStatus: true
+                    writeFile(
+                        file: 'repository-payload.json',
+                        text: JsonOutput.prettyPrint(JsonOutput.toJson(payload)) + '\n'
                     )
 
-                    if (validationExit != 0) {
-                        error("Invalid or incomplete repository JSON configuration (exit code ${validationExit})")
-                    }
-
-                    env.VALIDATED_PAYLOAD = 'true'
-                    echo 'Parameter validation successful'
+                    echo 'Parameter validation and payload build successful'
                 }
             }
         }
@@ -384,7 +318,7 @@ sys.exit(0 if any(r.get("name") == target for r in repos) else 1)
                                 set +x
                                 python3 -c '
 import json, sys
-with open("candidate-payload.json", encoding="utf-8") as f:
+with open("repository-payload.json", encoding="utf-8") as f:
     payload = json.load(f)
 blob_name = payload["storage"]["blobStoreName"]
 with open("blobstores.json", encoding="utf-8") as f:
@@ -424,29 +358,11 @@ Approve Nexus repository creation?
 Name: ${params.REPO_NAME}
 Format: ${params.REPO_FORMAT}
 Type: ${params.REPO_TYPE}
+Blob Store: ${params.BLOB_STORE}
 """,
                         ok: 'Approve',
                         submitter: 'admin'
                     )
-                }
-            }
-        }
-
-        stage('Generate Configuration') {
-            steps {
-                script {
-                    sh '''
-                        set +x
-                        python3 -c '
-import json
-with open("candidate-payload.json", encoding="utf-8") as f:
-    data = json.load(f)
-with open("repository-payload.json", "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-    f.write("\\n")
-'
-                    '''
-                    echo 'Repository configuration generated'
                 }
             }
         }
