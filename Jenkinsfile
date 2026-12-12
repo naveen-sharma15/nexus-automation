@@ -1,5 +1,4 @@
 import groovy.json.JsonOutput
-import groovy.json.JsonSlurperClassic
 
 def buildDefaultPayload(String repoName, String repoFormat, String repoType, String blobStore = 'default') {
     def payload = [
@@ -13,19 +12,19 @@ def buildDefaultPayload(String repoName, String repoFormat, String repoType, Str
 
     if (repoType == 'proxy') {
         def defaultRemoteUrls = [
-            maven        : 'https://repo1.maven.org/maven2/',
-            npm          : 'https://registry.npmjs.org',
-            nuget        : 'https://api.nuget.org/v3/index.json',
-            docker       : 'https://registry-1.docker.io',
-            pypi         : 'https://pypi.org/',
-            helm         : 'https://charts.helm.sh/stable',
-            go           : 'https://proxy.golang.org',
-            rubygems     : 'https://rubygems.org',
-            cargo        : 'https://crates.io',
-            conan        : 'https://center.conan.io',
-            conda        : 'https://repo.anaconda.com/pkgs/main',
-            terraform    : 'https://registry.terraform.io',
-            huggingface  : 'https://huggingface.co'
+            maven       : 'https://repo1.maven.org/maven2/',
+            npm         : 'https://registry.npmjs.org',
+            nuget       : 'https://api.nuget.org/v3/index.json',
+            docker      : 'https://registry-1.docker.io',
+            pypi        : 'https://pypi.org/',
+            helm        : 'https://charts.helm.sh/stable',
+            go          : 'https://proxy.golang.org',
+            rubygems    : 'https://rubygems.org',
+            cargo       : 'https://crates.io',
+            conan       : 'https://center.conan.io',
+            conda       : 'https://repo.anaconda.com/pkgs/main',
+            terraform   : 'https://registry.terraform.io',
+            huggingface : 'https://huggingface.co'
         ]
 
         payload.proxy = [
@@ -57,7 +56,7 @@ def buildDefaultPayload(String repoName, String repoFormat, String repoType, Str
             break
         case 'docker':
             payload.docker = [
-                v1Enabled : false,
+                v1Enabled      : false,
                 forceBasicAuth : true
             ]
             if (repoType == 'hosted') {
@@ -208,49 +207,59 @@ pipeline {
                         error('Invalid repository type')
                     }
 
-                    def payload
-
                     if (!params.REPOSITORY_CONFIG_JSON?.trim()) {
                         echo 'REPOSITORY_CONFIG_JSON is blank; generating default payload'
-                        payload = buildDefaultPayload(
+                        def defaultMap = buildDefaultPayload(
                             repoName,
                             params.REPO_FORMAT,
                             params.REPO_TYPE,
                             'default'
                         )
                         env.EFFECTIVE_CONFIG_JSON = JsonOutput.prettyPrint(
-                            JsonOutput.toJson(payload)
+                            JsonOutput.toJson(defaultMap)
                         )
                     } else {
-                        try {
-                            payload = new JsonSlurperClassic().parseText(
-                                params.REPOSITORY_CONFIG_JSON
-                            )
-                        } catch (Exception e) {
-                            error('Invalid JSON configuration')
-                        }
-                        env.EFFECTIVE_CONFIG_JSON = params.REPOSITORY_CONFIG_JSON
+                        env.EFFECTIVE_CONFIG_JSON = params.REPOSITORY_CONFIG_JSON.trim()
                     }
 
-                    if (!(payload instanceof Map)) {
-                        error('Repository configuration must be a JSON object')
-                    }
+                    writeFile(file: 'candidate-payload.json', text: env.EFFECTIVE_CONFIG_JSON)
 
-                    if (payload.name != repoName) {
-                        error('JSON payload name must match REPO_NAME')
-                    }
+                    def validationExit = sh(
+                        script: '''
+                            set +x
+                            python3 -c '
+import json, sys
 
-                    if (payload.online == null) {
-                        error('JSON payload must contain online')
-                    }
+expected_name = sys.argv[1]
+with open("candidate-payload.json", encoding="utf-8") as f:
+    data = json.load(f)
 
-                    if (!(payload.storage instanceof Map) ||
-                        !payload.storage.blobStoreName) {
-                        error('JSON payload must contain storage.blobStoreName')
+if not isinstance(data, dict):
+    sys.stderr.write("Repository configuration must be a JSON object\\n")
+    sys.exit(2)
+
+if data.get("name") != expected_name:
+    sys.stderr.write("JSON payload name must match REPO_NAME\\n")
+    sys.exit(3)
+
+if "online" not in data or data.get("online") is None:
+    sys.stderr.write("JSON payload must contain online\\n")
+    sys.exit(4)
+
+storage = data.get("storage")
+if not isinstance(storage, dict) or not storage.get("blobStoreName"):
+    sys.stderr.write("JSON payload must contain storage.blobStoreName\\n")
+    sys.exit(5)
+' "''' + repoName + '''"
+                        ''',
+                        returnStatus: true
+                    )
+
+                    if (validationExit != 0) {
+                        error("Invalid or incomplete repository JSON configuration (exit code ${validationExit})")
                     }
 
                     env.VALIDATED_PAYLOAD = 'true'
-
                     echo 'Parameter validation successful'
                 }
             }
@@ -318,16 +327,21 @@ pipeline {
                             error('Unable to retrieve existing repositories')
                         }
 
-                        def repositories =
-                            new JsonSlurperClassic().parseText(
-                                readFile('repositories.json')
-                            )
+                        def exists = sh(
+                            script: '''
+                                set +x
+                                python3 -c '
+import json, sys
+with open("repositories.json", encoding="utf-8") as f:
+    repos = json.load(f)
+target = sys.argv[1]
+sys.exit(0 if any(r.get("name") == target for r in repos) else 1)
+' "''' + params.REPO_NAME.trim() + '''"
+                            ''',
+                            returnStatus: true
+                        ) == 0
 
-                        def existing = repositories.find {
-                            it.name == params.REPO_NAME.trim()
-                        }
-
-                        if (existing) {
+                        if (exists) {
                             error("Repository already exists: ${params.REPO_NAME}")
                         }
 
@@ -340,13 +354,6 @@ pipeline {
         stage('Validate Blob Store') {
             steps {
                 script {
-                    def payload =
-                        new JsonSlurperClassic().parseText(
-                            env.EFFECTIVE_CONFIG_JSON
-                        )
-
-                    def blobStoreName = payload.storage.blobStoreName
-
                     withCredentials([
                         usernamePassword(
                             credentialsId: env.NEXUS_CREDENTIALS,
@@ -372,20 +379,30 @@ pipeline {
                             error('Unable to retrieve blob stores')
                         }
 
-                        def blobStores =
-                            new JsonSlurperClassic().parseText(
-                                readFile('blobstores.json')
-                            )
+                        def blobStoreValid = sh(
+                            script: '''
+                                set +x
+                                python3 -c '
+import json, sys
+with open("candidate-payload.json", encoding="utf-8") as f:
+    payload = json.load(f)
+blob_name = payload["storage"]["blobStoreName"]
+with open("blobstores.json", encoding="utf-8") as f:
+    stores = json.load(f)
+if not any(s.get("name") == blob_name for s in stores):
+    sys.stderr.write(f"Blob store does not exist: {blob_name}\\n")
+    sys.exit(1)
+print(blob_name)
+'
+                            ''',
+                            returnStdout: true
+                        ).trim()
 
-                        def found = blobStores.find {
-                            it.name == blobStoreName
+                        if (!blobStoreValid) {
+                            error('Blob store validation failed')
                         }
 
-                        if (!found) {
-                            error("Blob store does not exist: ${blobStoreName}")
-                        }
-
-                        echo "Blob store verified: ${blobStoreName}"
+                        echo "Blob store verified: ${blobStoreValid}"
                     }
                 }
             }
@@ -418,18 +435,17 @@ Type: ${params.REPO_TYPE}
         stage('Generate Configuration') {
             steps {
                 script {
-                    def payload =
-                        new JsonSlurperClassic().parseText(
-                            env.EFFECTIVE_CONFIG_JSON
-                        )
-
-                    writeFile(
-                        file: 'repository-payload.json',
-                        text: JsonOutput.prettyPrint(
-                            JsonOutput.toJson(payload)
-                        )
-                    )
-
+                    sh '''
+                        set +x
+                        python3 -c '
+import json
+with open("candidate-payload.json", encoding="utf-8") as f:
+    data = json.load(f)
+with open("repository-payload.json", "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\\n")
+'
+                    '''
                     echo 'Repository configuration generated'
                 }
             }
@@ -510,23 +526,28 @@ Type: ${params.REPO_TYPE}
                             error('Repository verification request failed')
                         }
 
-                        def repositories =
-                            new JsonSlurperClassic().parseText(
-                                readFile('verification.json')
-                            )
+                        def repoUrl = sh(
+                            script: '''
+                                set +x
+                                python3 -c '
+import json, sys
+with open("verification.json", encoding="utf-8") as f:
+    repos = json.load(f)
+name = sys.argv[1]
+fmt = sys.argv[2]
+rtype = sys.argv[3]
+expected_fmt = "maven2" if fmt == "maven" else fmt
+for r in repos:
+    if r.get("name") == name and r.get("format") == expected_fmt and r.get("type") == rtype:
+        print(r.get("url", ""))
+        sys.exit(0)
+sys.exit(1)
+' "''' + params.REPO_NAME.trim() + '''" "''' + params.REPO_FORMAT + '''" "''' + params.REPO_TYPE + '''"
+                            ''',
+                            returnStdout: true
+                        ).trim()
 
-                        def expectedFormat =
-                            params.REPO_FORMAT == 'maven'
-                                ? 'maven2'
-                                : params.REPO_FORMAT
-
-                        def created = repositories.find {
-                            it.name == params.REPO_NAME.trim() &&
-                            it.format == expectedFormat &&
-                            it.type == params.REPO_TYPE
-                        }
-
-                        if (!created) {
+                        if (!repoUrl) {
                             error('Repository was not found after creation')
                         }
 
@@ -536,7 +557,7 @@ Type: ${params.REPO_TYPE}
                         echo "Name: ${params.REPO_NAME}"
                         echo "Format: ${params.REPO_FORMAT}"
                         echo "Type: ${params.REPO_TYPE}"
-                        echo "URL: ${created.url}"
+                        echo "URL: ${repoUrl}"
                         echo '===================================='
                     }
                 }
