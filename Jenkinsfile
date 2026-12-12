@@ -8,11 +8,8 @@ pipeline {
     options {
         timestamps()
         disableConcurrentBuilds()
-        timeout(time: 15, unit: 'MINUTES')
-        buildDiscarder(logRotator(
-            numToKeepStr: '30',
-            artifactNumToKeepStr: '10'
-        ))
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
     }
 
     environment {
@@ -30,50 +27,53 @@ pipeline {
 
         choice(
             name: 'REPO_FORMAT',
-            choices: ['maven2'],
-            description: 'Repository format supported by this pipeline'
+            choices: [
+                'maven',
+                'npm',
+                'nuget',
+                'docker',
+                'pypi',
+                'raw',
+                'helm',
+                'apt',
+                'alpine',
+                'ansiblegalaxy',
+                'cargo',
+                'composer',
+                'conan',
+                'conda',
+                'go',
+                'oci',
+                'pub',
+                'r',
+                'rubygems',
+                'swift',
+                'terraform',
+                'yum',
+                'gitlfs',
+                'cocoapods',
+                'huggingface',
+                'p2'
+            ],
+            description: 'Select repository format'
         )
 
         choice(
             name: 'REPO_TYPE',
-            choices: ['proxy', 'hosted', 'group'],
-            description: 'Repository type'
-        )
-
-        string(
-            name: 'BLOB_STORE',
-            defaultValue: 'default',
-            description: 'Existing Nexus blob store'
-        )
-
-        string(
-            name: 'REMOTE_URL',
-            defaultValue: 'https://repo.maven.apache.org/maven2/',
-            description: 'Remote URL (Proxy only)'
-        )
-
-        choice(
-            name: 'MAVEN_VERSION_POLICY',
-            choices: ['RELEASE', 'SNAPSHOT', 'MIXED'],
-            description: 'Maven version policy'
-        )
-
-        choice(
-            name: 'WRITE_POLICY',
-            choices: ['ALLOW_ONCE', 'ALLOW', 'DENY'],
-            description: 'Hosted repository deployment policy'
+            choices: ['hosted', 'proxy', 'group'],
+            description: 'Select repository type'
         )
 
         text(
-            name: 'GROUP_MEMBERS',
+            name: 'REPOSITORY_CONFIG_JSON',
             defaultValue: '',
-            description: 'Group members, comma separated. Group only.'
+            description: 'Complete Nexus REST API JSON payload for the selected format and type'
         )
 
         booleanParam(
             name: 'REQUIRE_APPROVAL',
             defaultValue: true,
-            description: 'Require production approval before creation'
+            description: 'Require approval before creating repository'
         )
     }
 
@@ -82,17 +82,10 @@ pipeline {
         stage('Initialize') {
             steps {
                 script {
-                    echo '======================================'
-                    echo 'NEXUS REPOSITORY AUTOMATION'
-                    echo '======================================'
-
-                    echo "Repository : ${params.REPO_NAME}"
-                    echo "Format     : ${params.REPO_FORMAT}"
-                    echo "Type       : ${params.REPO_TYPE}"
-                    echo "Blob Store : ${params.BLOB_STORE}"
-
-                    env.REPOSITORY_URL =
-                        "${env.NEXUS_URL}/repository/${params.REPO_NAME}/"
+                    echo 'Starting universal Nexus repository automation'
+                    echo "Repository: ${params.REPO_NAME}"
+                    echo "Format: ${params.REPO_FORMAT}"
+                    echo "Type: ${params.REPO_TYPE}"
                 }
             }
         }
@@ -100,52 +93,66 @@ pipeline {
         stage('Validate Parameters') {
             steps {
                 script {
+                    def repoName = params.REPO_NAME?.trim()
 
-                    if (!params.REPO_NAME?.trim()) {
-                        error('REPO_NAME cannot be empty')
+                    if (!repoName) {
+                        error('Repository name is mandatory')
                     }
 
-                    if (!(params.REPO_NAME ==~
-                        /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)) {
+                    if (!repoName.matches('[a-zA-Z0-9][a-zA-Z0-9._-]*')) {
                         error('Invalid repository name')
                     }
 
-                    if (!params.BLOB_STORE?.trim()) {
-                        error('BLOB_STORE cannot be empty')
+                    def allowedFormats = [
+                        'maven', 'npm', 'nuget', 'docker', 'pypi',
+                        'raw', 'helm', 'apt', 'alpine',
+                        'ansiblegalaxy', 'cargo', 'composer',
+                        'conan', 'conda', 'go', 'oci', 'pub',
+                        'r', 'rubygems', 'swift', 'terraform',
+                        'yum', 'gitlfs', 'cocoapods',
+                        'huggingface', 'p2'
+                    ]
+
+                    if (!(params.REPO_FORMAT in allowedFormats)) {
+                        error('Unsupported repository format')
                     }
 
-                    if (!(params.BLOB_STORE ==~
-                        /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)) {
-                        error('Invalid blob store name')
-                    }
-
-                    if (params.REPO_FORMAT != 'maven2') {
-                        error('This version supports Maven 2 only')
-                    }
-
-                    if (!(params.REPO_TYPE in
-                        ['proxy', 'hosted', 'group'])) {
+                    if (!(params.REPO_TYPE in ['hosted', 'proxy', 'group'])) {
                         error('Invalid repository type')
                     }
 
-                    if (params.REPO_TYPE == 'proxy') {
-
-                        if (!params.REMOTE_URL?.trim()) {
-                            error('REMOTE_URL is mandatory for Proxy')
-                        }
-
-                        if (!(params.REMOTE_URL ==~
-                            /^https:\/\/[^\\s]+$/)) {
-                            error('Remote URL must use HTTPS')
-                        }
+                    if (!params.REPOSITORY_CONFIG_JSON?.trim()) {
+                        error('Repository JSON configuration is mandatory')
                     }
 
-                    if (params.REPO_TYPE == 'group') {
+                    def payload
 
-                        if (!params.GROUP_MEMBERS?.trim()) {
-                            error('GROUP_MEMBERS required for Group')
-                        }
+                    try {
+                        payload = new JsonSlurperClassic().parseText(
+                            params.REPOSITORY_CONFIG_JSON
+                        )
+                    } catch (Exception e) {
+                        error('Invalid JSON configuration')
                     }
+
+                    if (!(payload instanceof Map)) {
+                        error('Repository configuration must be a JSON object')
+                    }
+
+                    if (payload.name != repoName) {
+                        error('JSON payload name must match REPO_NAME')
+                    }
+
+                    if (payload.online == null) {
+                        error('JSON payload must contain online')
+                    }
+
+                    if (!(payload.storage instanceof Map) ||
+                        !payload.storage.blobStoreName) {
+                        error('JSON payload must contain storage.blobStoreName')
+                    }
+
+                    env.VALIDATED_PAYLOAD = 'true'
 
                     echo 'Parameter validation successful'
                 }
@@ -162,7 +169,6 @@ pipeline {
                             passwordVariable: 'NEXUS_PASS'
                         )
                     ]) {
-
                         def status = sh(
                             script: '''
                                 set +x
@@ -178,16 +184,16 @@ pipeline {
                         ).trim()
 
                         if (status != '200') {
-                            error("Nexus connectivity failed. HTTP ${status}")
+                            error("Nexus connection failed: HTTP ${status}")
                         }
 
-                        echo 'Nexus is reachable'
+                        echo 'Nexus connection successful'
                     }
                 }
             }
         }
 
-        stage('Check Repository and Blob Store') {
+        stage('Check Existing Repository') {
             steps {
                 script {
                     withCredentials([
@@ -197,8 +203,7 @@ pipeline {
                             passwordVariable: 'NEXUS_PASS'
                         )
                     ]) {
-
-                        def repoStatus = sh(
+                        def status = sh(
                             script: '''
                                 set +x
                                 curl -sS \
@@ -212,8 +217,8 @@ pipeline {
                             returnStdout: true
                         ).trim()
 
-                        if (repoStatus != '200') {
-                            error("Unable to list repositories: HTTP ${repoStatus}")
+                        if (status != '200') {
+                            error('Unable to retrieve existing repositories')
                         }
 
                         def repositories =
@@ -222,83 +227,68 @@ pipeline {
                             )
 
                         def existing = repositories.find {
-                            it.name == params.REPO_NAME
+                            it.name == params.REPO_NAME.trim()
                         }
 
                         if (existing) {
-                            error(
-                                "Repository ${params.REPO_NAME} already exists"
-                            )
+                            error("Repository already exists: ${params.REPO_NAME}")
                         }
 
-                        def blobStatus = sh(
+                        echo 'Repository name is available'
+                    }
+                }
+            }
+        }
+
+        stage('Validate Blob Store') {
+            steps {
+                script {
+                    def payload =
+                        new JsonSlurperClassic().parseText(
+                            params.REPOSITORY_CONFIG_JSON
+                        )
+
+                    def blobStoreName = payload.storage.blobStoreName
+
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: env.NEXUS_CREDENTIALS,
+                            usernameVariable: 'NEXUS_USER',
+                            passwordVariable: 'NEXUS_PASS'
+                        )
+                    ]) {
+                        def status = sh(
                             script: '''
                                 set +x
                                 curl -sS \
                                   --connect-timeout 10 \
                                   --max-time 30 \
                                   -u "$NEXUS_USER:$NEXUS_PASS" \
-                                  -o blobs.json \
+                                  -o blobstores.json \
                                   -w "%{http_code}" \
                                   "$NEXUS_URL/service/rest/v1/blobstores"
                             ''',
                             returnStdout: true
                         ).trim()
 
-                        if (blobStatus != '200') {
-                            error("Unable to list blob stores: HTTP ${blobStatus}")
+                        if (status != '200') {
+                            error('Unable to retrieve blob stores')
                         }
 
                         def blobStores =
                             new JsonSlurperClassic().parseText(
-                                readFile('blobs.json')
+                                readFile('blobstores.json')
                             )
 
-                        def blobExists = blobStores.find {
-                            it.name == params.BLOB_STORE
+                        def found = blobStores.find {
+                            it.name == blobStoreName
                         }
 
-                        if (!blobExists) {
-                            error(
-                                "Blob store ${params.BLOB_STORE} does not exist"
-                            )
+                        if (!found) {
+                            error("Blob store does not exist: ${blobStoreName}")
                         }
 
-                        if (params.REPO_TYPE == 'group') {
-
-                            def memberNames = params.GROUP_MEMBERS
-                                .split(',')
-                                .collect { it.trim() }
-                                .findAll { it }
-
-                            if (memberNames.size() !=
-                                memberNames.toSet().size()) {
-                                error('Duplicate group members are not allowed')
-                            }
-
-                            memberNames.each { member ->
-
-                                def found = repositories.find {
-                                    it.name == member &&
-                                    it.format == 'maven2'
-                                }
-
-                                if (!found) {
-                                    error(
-                                        "Invalid or missing Maven group member: ${member}"
-                                    )
-                                }
-
-                                if (member == params.REPO_NAME) {
-                                    error('A repository cannot include itself')
-                                }
-                            }
-
-                            env.VALIDATED_GROUP_MEMBERS =
-                                memberNames.join(',')
-                        }
-
-                        echo 'Repository and blob store validation successful'
+                        echo "Blob store verified: ${blobStoreName}"
                     }
                 }
             }
@@ -307,88 +297,34 @@ pipeline {
         stage('Production Approval') {
             when {
                 expression {
-                    return params.REQUIRE_APPROVAL
+                    params.REQUIRE_APPROVAL
                 }
             }
+
             steps {
                 script {
-                    def approval = input(
+                    input(
                         message: """
 Approve Nexus repository creation?
 
 Name: ${params.REPO_NAME}
 Format: ${params.REPO_FORMAT}
 Type: ${params.REPO_TYPE}
-Blob Store: ${params.BLOB_STORE}
-
-Remote URL: ${
-                            params.REPO_TYPE == 'proxy'
-                                ? params.REMOTE_URL
-                                : 'Not applicable'
-                        }
 """,
-                        ok: 'Approve Creation'
+                        ok: 'Approve',
+                        submitter: 'admin'
                     )
-
-                    echo 'Production creation approved'
                 }
             }
         }
 
-        stage('Build Repository Configuration') {
+        stage('Generate Configuration') {
             steps {
                 script {
-
-                    def payload = [:]
-
-                    payload.online = true
-
-                    payload.storage = [
-                        blobStoreName: params.BLOB_STORE,
-                        strictContentTypeValidation: true
-                    ]
-
-                    payload.maven = [
-                        versionPolicy: params.MAVEN_VERSION_POLICY,
-                        layoutPolicy: 'STRICT'
-                    ]
-
-                    if (params.REPO_TYPE == 'proxy') {
-
-                        payload.proxy = [
-                            remoteUrl: params.REMOTE_URL.trim(),
-                            contentMaxAge: -1,
-                            metadataMaxAge: 1440
-                        ]
-
-                        payload.negativeCache = [
-                            enabled: true,
-                            timeToLive: 1440
-                        ]
-
-                        payload.httpClient = [
-                            blocked: false,
-                            autoBlock: true
-                        ]
-
-                        payload.maven.contentDisposition = 'ATTACHMENT'
-                    }
-
-                    else if (params.REPO_TYPE == 'hosted') {
-
-                        payload.storage.writePolicy =
-                            params.WRITE_POLICY
-                    }
-
-                    else if (params.REPO_TYPE == 'group') {
-
-                        payload.group = [
-                            memberNames:
-                                env.VALIDATED_GROUP_MEMBERS
-                                    .split(',')
-                                    .toList()
-                        ]
-                    }
+                    def payload =
+                        new JsonSlurperClassic().parseText(
+                            params.REPOSITORY_CONFIG_JSON
+                        )
 
                     writeFile(
                         file: 'repository-payload.json',
@@ -398,14 +334,16 @@ Remote URL: ${
                     )
 
                     echo 'Repository configuration generated'
-                    echo "Repository type: ${params.REPO_TYPE}"
                 }
             }
         }
 
-        stage('Create Nexus Repository') {
+        stage('Create Repository') {
             steps {
                 script {
+                    def endpoint =
+                        "${env.NEXUS_URL}${env.NEXUS_API}/repositories/${params.REPO_FORMAT}/${params.REPO_TYPE}"
+
                     withCredentials([
                         usernamePassword(
                             credentialsId: env.NEXUS_CREDENTIALS,
@@ -413,22 +351,12 @@ Remote URL: ${
                             passwordVariable: 'NEXUS_PASS'
                         )
                     ]) {
-
-                        def apiType = params.REPO_TYPE
-
-                        def endpoint =
-                            "${env.NEXUS_URL}${env.NEXUS_API}" +
-                            "/repositories/maven/${apiType}"
-
                         def status = sh(
                             script: """
                                 set +x
-
                                 curl -sS \
                                   --connect-timeout 10 \
                                   --max-time 60 \
-                                  --retry 2 \
-                                  --retry-delay 2 \
                                   -u "\$NEXUS_USER:\$NEXUS_PASS" \
                                   -H "Content-Type: application/json" \
                                   -X POST \
@@ -441,24 +369,23 @@ Remote URL: ${
                         ).trim()
 
                         if (!(status in ['200', '201', '204'])) {
-
                             def response = fileExists('create-response.txt')
                                 ? readFile('create-response.txt')
-                                : 'No response body'
+                                : 'No response returned'
 
                             error(
                                 "Repository creation failed. HTTP ${status}. " +
-                                "Response: ${response.take(2000)}"
+                                response.take(2000)
                             )
                         }
 
-                        echo 'Nexus repository creation API successful'
+                        echo 'Repository creation request successful'
                     }
                 }
             }
         }
 
-        stage('Verify Repository Creation') {
+        stage('Verify Repository') {
             steps {
                 script {
                     withCredentials([
@@ -468,7 +395,6 @@ Remote URL: ${
                             passwordVariable: 'NEXUS_PASS'
                         )
                     ]) {
-
                         def status = sh(
                             script: '''
                                 set +x
@@ -484,7 +410,7 @@ Remote URL: ${
                         ).trim()
 
                         if (status != '200') {
-                            error('Unable to verify repository creation')
+                            error('Repository verification request failed')
                         }
 
                         def repositories =
@@ -492,24 +418,29 @@ Remote URL: ${
                                 readFile('verification.json')
                             )
 
+                        def expectedFormat =
+                            params.REPO_FORMAT == 'maven'
+                                ? 'maven2'
+                                : params.REPO_FORMAT
+
                         def created = repositories.find {
-                            it.name == params.REPO_NAME &&
-                            it.format == 'maven2' &&
+                            it.name == params.REPO_NAME.trim() &&
+                            it.format == expectedFormat &&
                             it.type == params.REPO_TYPE
                         }
 
                         if (!created) {
-                            error('Repository verification failed')
+                            error('Repository was not found after creation')
                         }
 
-                        echo '======================================'
+                        echo '===================================='
                         echo 'REPOSITORY CREATED SUCCESSFULLY'
-                        echo '======================================'
+                        echo '===================================='
                         echo "Name: ${params.REPO_NAME}"
                         echo "Format: ${params.REPO_FORMAT}"
                         echo "Type: ${params.REPO_TYPE}"
-                        echo "URL: ${env.REPOSITORY_URL}"
-                        echo '======================================'
+                        echo "URL: ${created.url}"
+                        echo '===================================='
                     }
                 }
             }
@@ -522,7 +453,7 @@ Remote URL: ${
         }
 
         failure {
-            echo 'Nexus repository automation failed'
+            echo 'Nexus repository automation failed. Check the logs.'
         }
 
         always {
