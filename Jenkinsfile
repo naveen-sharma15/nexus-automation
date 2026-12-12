@@ -1,6 +1,93 @@
-
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurperClassic
+
+def buildDefaultPayload(String repoName, String repoFormat, String repoType, String blobStore = 'default') {
+    def payload = [
+        name   : repoName,
+        online : true,
+        storage: [
+            blobStoreName               : blobStore,
+            strictContentTypeValidation : true
+        ]
+    ]
+
+    if (repoType == 'proxy') {
+        def defaultRemoteUrls = [
+            maven        : 'https://repo1.maven.org/maven2/',
+            npm          : 'https://registry.npmjs.org',
+            nuget        : 'https://api.nuget.org/v3/index.json',
+            docker       : 'https://registry-1.docker.io',
+            pypi         : 'https://pypi.org/',
+            helm         : 'https://charts.helm.sh/stable',
+            go           : 'https://proxy.golang.org',
+            rubygems     : 'https://rubygems.org',
+            cargo        : 'https://crates.io',
+            conan        : 'https://center.conan.io',
+            conda        : 'https://repo.anaconda.com/pkgs/main',
+            terraform    : 'https://registry.terraform.io',
+            huggingface  : 'https://huggingface.co'
+        ]
+
+        payload.proxy = [
+            remoteUrl      : defaultRemoteUrls.get(repoFormat, "https://example.invalid/${repoFormat}"),
+            contentMaxAge  : 1440,
+            metadataMaxAge : 1440
+        ]
+        payload.negativeCache = [
+            enabled    : true,
+            timeToLive : 1440
+        ]
+        payload.httpClient = [
+            blocked   : false,
+            autoBlock : true
+        ]
+    } else if (repoType == 'group') {
+        payload.group = [
+            memberNames : []
+        ]
+    }
+
+    switch (repoFormat) {
+        case 'maven':
+            payload.maven = [
+                versionPolicy     : 'RELEASE',
+                layoutPolicy      : 'STRICT',
+                contentDisposition: 'INLINE'
+            ]
+            break
+        case 'docker':
+            payload.docker = [
+                v1Enabled : false,
+                forceBasicAuth : true
+            ]
+            if (repoType == 'hosted') {
+                payload.docker.pathEnabled = false
+            }
+            break
+        case 'apt':
+            if (repoType == 'hosted') {
+                payload.apt = [distribution: 'focal']
+            } else if (repoType == 'proxy') {
+                payload.apt = [distribution: 'focal', flat: false]
+            }
+            break
+        case 'yum':
+            if (repoType == 'hosted') {
+                payload.yum = [
+                    repodataDepth : 0,
+                    deployPolicy  : 'PERMISSIVE'
+                ]
+            }
+            break
+        case 'raw':
+            if (repoType == 'hosted') {
+                payload.raw = [contentDisposition: 'ATTACHMENT']
+            }
+            break
+    }
+
+    return payload
+}
 
 pipeline {
     agent any
@@ -67,7 +154,7 @@ pipeline {
         text(
             name: 'REPOSITORY_CONFIG_JSON',
             defaultValue: '',
-            description: 'Complete Nexus REST API JSON payload for the selected format and type'
+            description: 'Optional Nexus REST API JSON payload; leave blank to auto-generate a default payload'
         )
 
         booleanParam(
@@ -121,18 +208,28 @@ pipeline {
                         error('Invalid repository type')
                     }
 
-                    if (!params.REPOSITORY_CONFIG_JSON?.trim()) {
-                        error('Repository JSON configuration is mandatory')
-                    }
-
                     def payload
 
-                    try {
-                        payload = new JsonSlurperClassic().parseText(
-                            params.REPOSITORY_CONFIG_JSON
+                    if (!params.REPOSITORY_CONFIG_JSON?.trim()) {
+                        echo 'REPOSITORY_CONFIG_JSON is blank; generating default payload'
+                        payload = buildDefaultPayload(
+                            repoName,
+                            params.REPO_FORMAT,
+                            params.REPO_TYPE,
+                            'default'
                         )
-                    } catch (Exception e) {
-                        error('Invalid JSON configuration')
+                        env.EFFECTIVE_CONFIG_JSON = JsonOutput.prettyPrint(
+                            JsonOutput.toJson(payload)
+                        )
+                    } else {
+                        try {
+                            payload = new JsonSlurperClassic().parseText(
+                                params.REPOSITORY_CONFIG_JSON
+                            )
+                        } catch (Exception e) {
+                            error('Invalid JSON configuration')
+                        }
+                        env.EFFECTIVE_CONFIG_JSON = params.REPOSITORY_CONFIG_JSON
                     }
 
                     if (!(payload instanceof Map)) {
@@ -245,7 +342,7 @@ pipeline {
                 script {
                     def payload =
                         new JsonSlurperClassic().parseText(
-                            params.REPOSITORY_CONFIG_JSON
+                            env.EFFECTIVE_CONFIG_JSON
                         )
 
                     def blobStoreName = payload.storage.blobStoreName
@@ -323,7 +420,7 @@ Type: ${params.REPO_TYPE}
                 script {
                     def payload =
                         new JsonSlurperClassic().parseText(
-                            params.REPOSITORY_CONFIG_JSON
+                            env.EFFECTIVE_CONFIG_JSON
                         )
 
                     writeFile(
