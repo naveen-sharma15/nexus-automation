@@ -117,8 +117,13 @@ pipeline {
                     }
 
                     def remoteUrl = params.REMOTE_URL?.trim()
-                    if (params.REPO_TYPE == 'proxy' && !remoteUrl) {
-                        error('REMOTE_URL is mandatory when REPO_TYPE is proxy')
+                    if (params.REPO_TYPE == 'proxy') {
+                        if (!remoteUrl) {
+                            error('REMOTE_URL is mandatory when REPO_TYPE is proxy')
+                        }
+                        if (!(remoteUrl.startsWith('https://') || remoteUrl.startsWith('http://'))) {
+                            error("REMOTE_URL must start with http:// or https:// (got: ${remoteUrl})")
+                        }
                     }
 
                     def payload = [
@@ -342,6 +347,50 @@ print(blob_name)
             }
         }
 
+        stage('Validate Proxy URL') {
+            when {
+                expression {
+                    params.REPO_TYPE == 'proxy'
+                }
+            }
+            steps {
+                script {
+                    def remoteUrl = params.REMOTE_URL?.trim()
+                    def status = withEnv([
+                        "REMOTE_URL=${remoteUrl}",
+                        "REPO_FORMAT=${params.REPO_FORMAT}"
+                    ]) {
+                        sh(
+                            script: '''
+                                set +x
+                                TEST_URL="$REMOTE_URL"
+                                if [ "$REPO_FORMAT" = "docker" ]; then
+                                    TEST_URL="${REMOTE_URL%/}/v2/"
+                                fi
+                                curl --disable --silent --show-error \
+                                  --head --location \
+                                  --connect-timeout 10 \
+                                  --max-time 20 \
+                                  -o /dev/null \
+                                  -w "%{http_code}" \
+                                  "$TEST_URL" || echo "000"
+                            ''',
+                            returnStdout: true
+                        ).trim()
+                    }
+
+                    echo "Upstream proxy check for ${remoteUrl}: HTTP ${status}"
+
+                    def validStatuses = (params.REPO_FORMAT == 'docker') ? ['200', '401'] : ['200']
+                    if (!(status in validStatuses)) {
+                        error("Proxy URL validation failed for '${remoteUrl}' (HTTP ${status}). Expected: ${validStatuses}")
+                    }
+
+                    echo "Proxy URL verified: ${remoteUrl}"
+                }
+            }
+        }
+
         stage('Production Approval') {
             when {
                 expression {
@@ -359,6 +408,7 @@ Name: ${params.REPO_NAME}
 Format: ${params.REPO_FORMAT}
 Type: ${params.REPO_TYPE}
 Blob Store: ${params.BLOB_STORE}
+${params.REPO_TYPE == 'proxy' ? "Remote URL: ${params.REMOTE_URL}" : ''}
 """,
                         ok: 'Approve',
                         submitter: 'admin'
